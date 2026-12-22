@@ -613,8 +613,12 @@ class ConverterApp:
 
     # ---- output names --------------------------------------------------- #
     def _plan_outputs(self, todo):
-        """Decide each file's output path. Never the source file itself, and never
+        """Decide each file's output path. Never a file in the list (its own source, or
+        another one still waiting: song.wav → song.mp3 when song.mp3 is listed too), and never
         two inputs writing the same output (e.g. clip.mp4 and clip.mov → clip.mp3)."""
+        def norm(p):
+            return os.path.normcase(os.path.abspath(p))
+        sources = {norm(i["path"]) for i in self.items.values()}
         ext = FORMATS[self.v["format"].get()]["ext"]
         tag = " (normalized)" if self.v["normalize"].get() else " (converted)"
         taken, plans = set(), []
@@ -623,13 +627,13 @@ class ConverterApp:
                       else self.v["out_dir"].get().strip())
             stem = os.path.splitext(os.path.basename(item["path"]))[0]
             out = os.path.join(folder, f"{stem}.{ext}")
-            if os.path.normcase(os.path.abspath(out)) == os.path.normcase(os.path.abspath(item["path"])):
+            if norm(out) in sources:
                 out = os.path.join(folder, f"{stem}{tag}.{ext}")
             base, n = os.path.splitext(out)[0], 2
-            while os.path.normcase(os.path.abspath(out)) in taken:
+            while norm(out) in taken or norm(out) in sources:
                 out = f"{base} ({n}).{ext}"
                 n += 1
-            taken.add(os.path.normcase(os.path.abspath(out)))
+            taken.add(norm(out))
             plans.append((iid, out))
         return plans
 
