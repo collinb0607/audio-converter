@@ -144,15 +144,18 @@ def add_user_site():
 
 
 def probe_media(ffmpeg, path):
-    """Return a dict (duration, tracks, rate, channels, codec, error) by parsing `ffmpeg -i`.
+    """Return a dict (duration, tracks, rate, channels, codec, mix_rate, mix_mono, error) by
+    parsing `ffmpeg -i`.
 
     This only reads the file header, so it's instant even for huge videos.
-    'tracks' is the number of audio streams (OBS can record several).
+    'tracks' is the number of audio streams (OBS can record several). rate, channels and
+    codec are the first one's; mix_rate and mix_mono are what holds all of them mixed.
     """
     out = subprocess.run([ffmpeg, "-hide_banner", "-i", path],
                          capture_output=True, text=True, errors="replace",
                          **_POPEN_FLAGS).stderr
-    info = dict(duration=None, tracks=0, rate=None, channels=None, codec=None, error=None)
+    info = dict(duration=None, tracks=0, rate=None, channels=None, codec=None, mix_rate=None,
+                mix_mono=False, error=None)
     m = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", out)
     if m:
         info["duration"] = int(m[1]) * 3600 + int(m[2]) * 60 + float(m[3])
@@ -165,6 +168,8 @@ def probe_media(ffmpeg, path):
         info["rate"] = int(m[1]) if m else None
         m = re.search(r"Hz,\s*([^,]+)", first)
         info["channels"] = m[1].strip() if m else None
+        info["mix_rate"] = max((int(r) for a in audio for r in re.findall(r"(\d+) Hz", a)), default=None)
+        info["mix_mono"] = all(re.search(r"Hz,\s*mono\b", a) for a in audio)
     if not info["duration"] and not audio:
         info["error"] = explain_probe_error(out)
     elif not audio:
@@ -224,10 +229,10 @@ def parse_loudnorm(stderr_text):
     return json.loads(m[-1]) if m else None
 
 
-def output_rate(fmt, info):
+def output_rate(fmt, info, mix_all=False):
     """Keep the source's sample rate. MP3 tops out at 48 kHz, and loudnorm works
     at 192 kHz internally, so the rate must always be set explicitly."""
-    rate = info["rate"] or 48000
+    rate = (info["mix_rate"] if mix_all else info["rate"]) or 48000
     return min(rate, MP3_MAX_RATE) if fmt == "MP3" else rate
 
 
@@ -758,9 +763,10 @@ class ConverterApp:
             else:
                 extra = loudnorm_filter(s["target"], peak, measured)
         cmd = base + ["-filter_complex", audio_graph(info, s["mix_all"], extra), "-map", "[a]",
-                      "-map_metadata", "0", "-ar", str(output_rate(s["fmt"], info))]
+                      "-map_metadata", "0", "-ar", str(output_rate(s["fmt"], info, s["mix_all"]))]
         if s["fmt"] == "MP3":
-            cmd += ["-ac", "1" if info["channels"] == "mono" else "2", "-id3v2_version", "3"]
+            mono = info["mix_mono"] if s["mix_all"] else info["channels"] == "mono"
+            cmd += ["-ac", "1" if mono else "2", "-id3v2_version", "3"]
         cmd += fmt["qualities"][s["quality"]]
         part = out + ".part"
         done = 0.5 if s["target"] is not None else 0.0
