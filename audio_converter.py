@@ -48,6 +48,7 @@ FORMATS = {
         "24-bit (for editing)": ["-c:a", "pcm_s24le"],
     }, about="Uncompressed, for editing or burning to CD. About 10 MB per minute."),
 }
+READERS = max(1, min(4, os.cpu_count() or 1))  # files whose details are read at the same time
 MP3_MAX_RATE = 48000  # MP3 can't store higher sample rates
 
 # Loudness targets in LUFS (loudness units: how loud it SOUNDS, not just its peaks).
@@ -273,9 +274,10 @@ class ConverterApp:
         self.running = False
         self.items = {}  # tree row id -> dict(path, info, status)
         self.ui_queue = queue.Queue()
-        self.probe_queue = queue.Queue()  # files waiting to be read, one background reader
+        self.probe_queue = queue.Queue()  # files waiting to be read, by a few background readers
         self._pump_ui()
-        threading.Thread(target=self._probe_worker, daemon=True).start()
+        for _ in range(READERS):
+            threading.Thread(target=self._probe_worker, daemon=True).start()
         # Show unexpected errors in a dialog. By default Tk prints them to a
         # console, which is invisible when the script is double-clicked.
         root.report_callback_exception = self._report_error
@@ -569,7 +571,8 @@ class ConverterApp:
         self._update_list_label()
 
     def _probe_worker(self):
-        """Background thread: reads each added file's details, one at a time."""
+        """Background thread: reads added files' details. Several run at once; each result
+        carries its row's id, so the order they finish in doesn't matter."""
         while True:
             iid, path = self.probe_queue.get()
             try:
