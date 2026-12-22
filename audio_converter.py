@@ -260,6 +260,7 @@ class ConverterApp:
         root.minsize(640, 0)
         self.ffmpeg, self.ffmpeg_desc = find_ffmpeg()
         self.proc = None
+        self.worker = None  # the thread converting the batch
         self.cancelled = False
         self.running = False
         self.items = {}  # tree row id -> dict(path, info, status)
@@ -683,7 +684,8 @@ class ConverterApp:
         self.cancelled = False
         self._set_busy(True)
         # Run FFmpeg off the UI thread so the window stays responsive.
-        threading.Thread(target=self._worker, args=(jobs, settings, len(skip)), daemon=True).start()
+        self.worker = threading.Thread(target=self._worker, args=(jobs, settings, len(skip)), daemon=True)
+        self.worker.start()
 
     def _set_busy(self, busy):
         self.running = busy
@@ -861,6 +863,9 @@ class ConverterApp:
 
     def on_close(self):
         self.cancel()
+        self.root.withdraw()  # gone at once, while the worker removes its unfinished file
+        if self.worker:
+            self.worker.join(timeout=5)
         self.root.destroy()
 
 
