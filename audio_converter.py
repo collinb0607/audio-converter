@@ -705,11 +705,19 @@ class ConverterApp:
         -progress pipe:1 makes FFmpeg print 'out_time_us=…' lines as it goes.
         The log goes to a temp file rather than a pipe, so a chatty FFmpeg can
         never fill the pipe and stall while we're reading progress.
+
+        cancel() can only stop a process that's running, so 'cancelled' is also checked
+        on both sides of the start: pressed between two runs, it would otherwise wait
+        for the whole next one.
         """
+        if self.cancelled:
+            raise Cancelled()
         with tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace") as log:
             self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=log,
                                          stdin=subprocess.DEVNULL, text=True, errors="replace",
                                          **_POPEN_FLAGS)
+            if self.cancelled:
+                self.proc.terminate()
             last = 0.0
             for line in self.proc.stdout:
                 m = re.match(r"out_time_us=(\d+)", line)
