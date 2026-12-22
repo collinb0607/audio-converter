@@ -190,17 +190,20 @@ def explain_probe_error(ffmpeg_output):
     return lines[-1] if lines else "FFmpeg returned no information."
 
 
-def audio_graph(info, mix_all, extra=None):
+def audio_graph(info, mix_all, extra=None, layout=None):
     """FFmpeg filter graph that picks the audio track(s) and optionally adds a filter.
 
     'Mix all tracks' combines e.g. OBS's game + mic tracks into one. normalize=0
-    keeps each track at its own volume (amix otherwise lowers them all).
+    keeps each track at its own volume (amix otherwise lowers them all). `layout`
+    ("mono", "stereo") is applied before the extra filter.
     """
     if mix_all and info["tracks"] > 1:
         ins = "".join(f"[0:a:{i}]" for i in range(info["tracks"]))
         chain = f"{ins}amix=inputs={info['tracks']}:normalize=0"
     else:
         chain = "[0:a:0]anull"
+    if layout:
+        chain += f",aformat=channel_layouts={layout}"
     if extra:
         chain += "," + extra
     return chain + "[a]"
@@ -752,21 +755,24 @@ class ConverterApp:
         fmt = FORMATS[s["fmt"]]
         base = [self.ffmpeg, "-y", "-hide_banner", "-nostats", "-progress", "pipe:1", "-i", src]
         extra, note = None, ""
+        layout = None
+        if s["fmt"] == "MP3":  # mono or stereo only. Mixed down first, so what's measured is what's saved
+            mono = info["mix_mono"] if s["mix_all"] else info["channels"] == "mono"
+            layout = "mono" if mono else "stereo"
         if s["target"] is not None:
             peak = TRUE_PEAK[s["fmt"]]
             measure_cmd = base + ["-filter_complex",
-                                  audio_graph(info, s["mix_all"], loudnorm_filter(s["target"], peak)),
+                                  audio_graph(info, s["mix_all"], loudnorm_filter(s["target"], peak), layout),
                                   "-map", "[a]", "-f", "null", os.devnull]
             measured = parse_loudnorm(self._run(measure_cmd, info["duration"], lambda f: on_progress(f / 2)))
             if not measured or measured["input_i"] in ("-inf", "inf") or float(measured["input_i"]) < -70:
                 note = "silent — volume left as is"
             else:
                 extra = loudnorm_filter(s["target"], peak, measured)
-        cmd = base + ["-filter_complex", audio_graph(info, s["mix_all"], extra), "-map", "[a]",
+        cmd = base + ["-filter_complex", audio_graph(info, s["mix_all"], extra, layout), "-map", "[a]",
                       "-map_metadata", "0", "-ar", str(output_rate(s["fmt"], info, s["mix_all"]))]
         if s["fmt"] == "MP3":
-            mono = info["mix_mono"] if s["mix_all"] else info["channels"] == "mono"
-            cmd += ["-ac", "1" if mono else "2", "-id3v2_version", "3"]
+            cmd += ["-ac", "1" if layout == "mono" else "2", "-id3v2_version", "3"]
         cmd += fmt["qualities"][s["quality"]]
         part = out + ".part"
         done = 0.5 if s["target"] is not None else 0.0
@@ -781,7 +787,7 @@ class ConverterApp:
                 if peak is not None and peak > MAX_PEAK:
                     cut = peak - MAX_PEAK + 0.1
                     i = cmd.index("-filter_complex") + 1
-                    cmd[i] = audio_graph(info, s["mix_all"], f"{extra},volume=-{cut:.2f}dB")
+                    cmd[i] = audio_graph(info, s["mix_all"], f"{extra},volume=-{cut:.2f}dB", layout)
                     on_progress(0.0, "Lowering peaks")
                     self._run(cmd + ["-f", fmt["muxer"], part], info["duration"],
                               lambda f: on_progress(f, "Lowering peaks"))
